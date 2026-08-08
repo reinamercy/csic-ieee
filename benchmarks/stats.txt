@@ -1,0 +1,9 @@
+--- BENCHMARK RESULTS FOR RESEARCH PAPER ---
+Total Logs Evaluated: 1000
+Throughput: 9837.77 logs/sec
+Vectorization Latency: 9.47 ms
+Detection Latency: 92.18 ms
+Precision: 1.0000
+Recall: 1.0000
+F1-Score: 1.0000
+-------------------------------------------

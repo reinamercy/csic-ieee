@@ -1,0 +1,304 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% *** CITATION PACKAGES ***
+\usepackage{cite}
+% *** GRAPHICS RELATED PACKAGES ***
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{hyperref}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+% The canonical \linebreakand recipe (\end{tabular} ... \tabular[t]{c})
+% assumes an IEEEtran.cls build where the author block is implemented
+% with a `tabular` environment. This installed build (V1.8b, 2015) is
+% not one of those -- its own source states "we provide our own halign
+% so as not to have to depend on tabular" and implements the author
+% area as \begin{@IEEEauthorhalign}...\end{@IEEEauthorhalign} (raw
+% \halign, not tabular). Closing with \end{tabular} there desyncs
+% LaTeX's environment stack and corrupts the rest of the document.
+% This definition reproduces the same effect -- close the current
+% author row, force a genuine centered line break, open a fresh row --
+% against the environment this class build actually uses.
+\makeatletter
+\newcommand{\linebreakand}{%
+  \end{@IEEEauthorhalign}
+  \hfill\mbox{}%
+  \par
+  \mbox{}\hfill%
+  \begin{@IEEEauthorhalign}
+}
+\makeatother
+
+\begin{document}
+
+\title{Cryptographically Enforced, Explainable AI-Driven Log Forensics for Zero-Trust SOC Triage: The CEFLIP Split-Brain Architecture\\}
+
+\author{
+    \IEEEauthorblockN{Reina Mercy R}
+    \IEEEauthorblockA{\textit{Department of Computer Science}\\
+    \textit{and Engineering}\\
+    \textit{Chennai Institute of Technology}\\
+    Chennai, India \\
+    \small reinamercyr.cse2023@citchennai.net}
+    \and
+    \IEEEauthorblockN{Rahul Ramamoorthy}
+    \IEEEauthorblockA{\textit{Department of Computer Science}\\
+    \textit{and Engineering}\\
+    \textit{Chennai Institute of Technology}\\
+    Chennai, India \\
+    \small rahulramamoorthy.cse2023@citchennai.net}
+    \and
+    \IEEEauthorblockN{Sylesh Pavendan}
+    \IEEEauthorblockA{\textit{Department of Computer Science}\\
+    \textit{and Engineering}\\
+    \textit{Chennai Institute of Technology}\\
+    Chennai, India \\
+    \small syleshp.cse2024@citchennai.net}
+    \linebreakand
+    \IEEEauthorblockN{Sanjay S}
+    \IEEEauthorblockA{\textit{Department of Computer Science}\\
+    \textit{and Engineering}\\
+    \textit{Chennai Institute of Technology}\\
+    Chennai, India \\
+    \small sanjays0709.cse2024@citchennai.net}
+    \and
+    \IEEEauthorblockN{Madhanraj M}
+    \IEEEauthorblockA{\textit{Department of Computer Science}\\
+    \textit{and Engineering}\\
+    \textit{Chennai Institute of Technology}\\
+    Chennai, India \\
+    \small madhanrajm.cse2024@citchennai.net}
+}
+
+\maketitle
+
+\begin{abstract}
+Security Operations Centers (SOCs) increasingly face \emph{Living-off-the-Land} (LotL) intrusions, in which adversaries abuse legitimate system binaries and administrative tooling to blend malicious activity into ordinary log traffic, evading signature-based Security Information and Event Management (SIEM) detection while simultaneously undermining the evidentiary trustworthiness of the logs analysts rely on for incident response and legal proceedings. This paper presents CEFLIP, a Cryptographically Enforced AI-Driven Forensic Intelligence Platform that couples a tamper-evident, six-phase ``Split-Brain'' ingestion-and-analysis architecture with explainable anomaly detection and a zero-trust local Retrieval-Augmented Generation (RAG) analyst copilot. Raw evidence is admitted only through a Just-In-Time (JIT), IP-bound, single-use authentication gateway, streamed over WebSocket with per-chunk SHA-256 verification, sealed with a Merkle tree for tamper-evident batch integrity, screened by an automated sandbox triage pipeline (zip-bomb, magic-byte, and entropy analysis), and committed to an immutable, hash-chained audit ledger backed by POSIX read-only (\texttt{0o444}) Write-Once-Read-Many (WORM) storage. Downstream, a Universal Translator normalizes and enriches logs (Drain3 template mining, named-entity recognition) before Isolation-Forest-based anomaly detection with SHAP-based explainability, all served through a DuckDB/Parquet hot/cold split-storage layer and a locally hosted, two-pass RAG report-generation pipeline (Qdrant vector retrieval, LLM draft-then-critique generation, and a BERT-based redaction transformer) to preserve zero-trust guarantees during analyst queries and report rendering. We evaluate the system on 1,000 log records, observing a throughput of 9{,}837.77 logs/sec, a vectorization latency of 9.47 ms, a detection latency of 92.18 ms, and perfect detection accuracy (Precision = Recall = F1 = 1.0000) on the evaluated set. An adversarial security test suite of 57 tests spanning JIT session integrity, WebSocket streaming, Merkle proof correctness, SHA-256 chain integrity, sandbox triage, WORM immutability, hash-chain integrity, and concurrency isolation passes 57/57 (100\%), substantiating the platform's forensic soundness claims.
+\end{abstract}
+
+\begin{IEEEkeywords}
+digital forensics, log anomaly detection, zero-trust architecture, SIEM, Merkle tree, WORM storage, chain of custody, explainable AI, SHAP, retrieval-augmented generation, living-off-the-land attacks, security operations center
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Modern enterprise networks generate log telemetry at a volume and velocity that routinely exceeds the triage capacity of human analysts, and adversaries have adapted accordingly. \emph{Living-off-the-Land} (LotL) techniques -- the abuse of pre-installed, trusted system binaries (e.g., PowerShell, WMI, \texttt{certutil}) to conduct reconnaissance, lateral movement, and exfiltration -- are specifically designed to generate log entries that are statistically and syntactically indistinguishable from benign administrative activity \cite{lotl2021}. This adversarial pressure exposes two compounding weaknesses in conventional SIEM/SOC tooling.
+
+First, \textbf{detection weakness}: signature- and rule-based correlation engines that dominate commercial SIEM deployments are structurally reactive, requiring a known indicator of compromise before an alert can fire, and are ill-suited to detecting novel behavioral drift in otherwise-legitimate command sequences \cite{siem_survey}.
+
+Second, and comparatively under-addressed in the literature, is \textbf{evidentiary weakness}: once a SIEM ingests a log, most deployments provide no cryptographic guarantee that the record was not altered, reordered, or selectively deleted -- either by an attacker with elevated privileges or by an insider -- prior to or during analysis. This undermines forensic admissibility and chain-of-custody requirements that downstream incident response, breach disclosure, and legal processes depend on.
+
+We argue that a forensic triage platform must treat \emph{ingestion-time integrity} as a first-class architectural concern, not an operational afterthought bolted on via periodic log-shipping to WORM buckets. To this end we present \textbf{CEFLIP} (Cryptographically Enforced AI-Driven Forensic Intelligence Platform), which is architected around a six-phase secure-ingestion pipeline that cryptographically seals evidence \emph{before} any AI-driven analysis occurs, followed by a ``Split-Brain'' hot/cold analytical layer and a zero-trust local RAG copilot for analyst-facing querying.
+
+\subsection{Contributions}
+This paper makes the following contributions:
+\begin{enumerate}
+    \item A six-node secure-ingestion architecture -- Entry Routes, a Just-In-Time (JIT) IP-bound authentication gateway, WebSocket chunk streaming with per-chunk SHA-256 verification, Merkle-tree batch sealing, automated sandbox triage, and an immutable hash-chained WORM ledger -- that establishes cryptographic chain-of-custody at the point of log admission rather than after the fact.
+    \item A Split-Brain analytical architecture that separates a DuckDB ``hot'' analytical store from S3/Parquet ``cold'' storage, enabling low-latency Magic Query (NL$\to$SQL) access while preserving immutable, cost-efficient long-term evidence retention.
+    \item An explainable anomaly-detection pipeline (Drain3 template mining $\to$ Isolation Forest $\to$ SHAP attribution) that gives analysts interpretable rationale for every flagged event, and a zero-trust local RAG copilot (Ollama-hosted, Presidio-redacted) that answers analyst queries without exporting case data to third-party model providers.
+    \item An empirical evaluation demonstrating 9{,}837.77 logs/sec throughput, sub-100 ms combined vectorization-and-detection latency, perfect precision/recall/F1 on the evaluated corpus, and a 57/57-passing adversarial security test suite covering eight distinct forensic-integrity guarantee classes.
+\end{enumerate}
+
+\section{Related Work}
+
+\textbf{Log anomaly detection.} Deep-learning approaches such as DeepLog \cite{deeplog} model log sequences as a language-modeling problem, using LSTMs to detect deviations from learned execution patterns; LogAnomaly \cite{loganomaly} extends this with synonym- and antonym-aware template embeddings to better capture semantic drift. These approaches improve detection recall on sequential anomalies but generally treat the log stream as already-trustworthy input and do not address whether the ingested logs themselves have been tampered with prior to model consumption. Statistical/classical approaches using Isolation Forest and clustering-based outlier detection over structured log features \cite{isolation_forest} remain attractive for SOC deployments due to their interpretability and low inference cost relative to deep sequence models, which motivates our choice of Isolation Forest coupled with SHAP-based post-hoc explanation rather than an opaque deep model.
+
+\textbf{Log parsing and normalization.} Drain \cite{drain} and its streaming successor Drain3 provide fixed-depth parse-tree template mining that scales to high-throughput, heterogeneous log sources without offline retraining, which is why we adopt it as the template-mining stage of our Universal Translator (Phase 2) rather than a corpus-specific or supervised parser.
+
+\textbf{Forensic readiness and chain of custody.} Prior digital-forensic-readiness frameworks \cite{forensic_readiness} emphasize procedural and policy-level guarantees (retention schedules, access control policies) but rarely specify a cryptographic construction that make tampering \emph{detectable} at the data layer. Blockchain-inspired evidence-chaining proposals \cite{blockchain_forensics} apply hash-linking to forensic artifacts, which we adopt in spirit via our per-record SHA-256 hash chain, but typically do not address the ingestion-time problem of validating a multi-chunk upload from an untrusted or ephemeral endpoint before it is admitted to the chain at all -- the gap our JIT Auth Gateway, WebSocket chunk-hash verification, and Merkle sealing jointly close.
+
+\textbf{SIEM and SOC platforms.} Commercial and open-source SIEM/SOAR platforms (Splunk, Elastic Security, Wazuh) provide correlation, dashboards, and case management, but WORM/immutability guarantees, where present, are typically implemented as external storage-tier configuration (e.g., S3 Object Lock) decoupled from the application's ingestion logic, meaning the window between log receipt and WORM commitment is not itself protected by a verifiable cryptographic seal. CEFLIP's contribution relative to this line of work is to make the seal-before-commit step (JIT auth $\to$ chunk-hash verify $\to$ Merkle root $\to$ sandbox triage $\to$ hash-chained WORM commit) an atomic, tested, in-application pipeline rather than an infrastructure-level afterthought.
+
+\textbf{Retrieval-augmented copilots for security.} LLM-assisted SOC copilots increasingly rely on cloud-hosted foundation models, which raises data-exfiltration and compliance concerns when case evidence contains PII or classified indicators. Our zero-trust local RAG design -- a locally-hosted, two-pass draft-then-critique LLM pipeline backed by a Qdrant vector store, with a BERT-based redaction transformer gating any content prior to render -- follows the general trend toward on-premises LLM deployment for regulated domains, applied here specifically to forensic case-report generation (Section~III-C).
+
+\section{Proposed System Architecture and Methodology}
+
+CEFLIP is organized as five phases implemented as a FastAPI backend with a Next.js analyst frontend. Phase 1 (Secure Ingestion) is the cryptographic backbone described in detail below; Phases 2--5 (Universal Translator, Split-Brain Storage Gateway, Magic Query, and Operation Room case management) consume only data that has already passed Phase 1's integrity gate. The end-to-end technical workflow is presented as two complementary diagrams: Fig.~\ref{fig:arch1} covers ingestion through secure storage tiering and safe rehydration (Steps 1--7), and Fig.~\ref{fig:arch2} covers explainable report generation, the RAG-assisted analyst copilot, and the underlying data contracts and service topology (Steps 8--11).
+
+\subsection{Phase 1: Secure Ingestion Pipeline (Six Nodes)}
+
+At the finest technical granularity, Phase 1 is implemented as six discrete nodes; Fig.~\ref{fig:arch1} depicts this same pipeline at operational granularity as Steps 1--2 (\emph{Initial Data Collection} and \emph{Validation and Threat Remediation}), continuing into the downstream normalization and storage-tiering steps covered in Section~III-B. No log data is accepted into the system outside of this pipeline.
+
+\textbf{Node 1 -- Entry Routes (Fig.~\ref{fig:arch1}, Step 1: Initial Data Collection).} Three REST endpoints -- manual analyst upload, cloud/drive pull (S3/GDrive/Azure, OAuth2-gated), and agentless telemetry -- each issue a Just-In-Time (JIT) session token and a scoped WebSocket URL, after which the incoming payload is split into the fixed-size chunk sequence shown feeding the ingestion buffer in Step 1. No payload bytes are transmitted before session issuance; the endpoint returns only \texttt{session\_id} and \texttt{websocket\_url}.
+
+\textbf{Node 2 -- JIT Authentication Gateway.} Before any WebSocket frame is processed, three rules are enforced atomically: (i) \emph{IP binding} -- the session's bound IP must exactly match the connecting client's observed address; (ii) \emph{time-to-live} -- sessions expire 30 minutes after issuance by default; (iii) \emph{burn-on-use} -- the session is marked \texttt{used=True} on first successful connection, and any replay attempt is rejected with WebSocket close code 4403. This converts what would otherwise be a bearer-token vulnerability into a single-use, context-bound credential.
+
+\textbf{Node 3 -- WebSocket Chunk Streaming.} Clients stream the payload as a sequence of JSON envelopes, each carrying a chunk index, a client-computed SHA-256 hash, base64-encoded chunk data, and a final-chunk flag. The server independently recomputes $\text{SHA-256}(\text{decode}(\text{data}))$ and rejects the connection (close code 4422) on mismatch \emph{before} writing anything to disk. Out-of-order chunks (4400), oversized chunks exceeding 5 MB (4413), and non-text/binary frames (4415) are rejected outright, bounding both the attack surface and the memory footprint of an in-flight upload.
+
+\textbf{Node 4 -- Merkle Tree Crypto Seal (Fig.~\ref{fig:arch1}, Step 2: Validation and Threat Remediation).} Once the final chunk is received, the ordered list of per-chunk SHA-256 hashes is used to construct a Merkle tree \cite{merkle} (Bitcoin-style duplication of the last node at odd tree layers), and the resulting root is computed as
+\begin{equation}
+    R = H\big(H(c_0)\, \| \cdots \| \,H(c_{n-1})\big)_{\text{tree}}
+    \label{eq:merkle}
+\end{equation}
+where $H$ denotes SHA-256 and $\|$ denotes concatenation at each tree layer. The root $R$ is stored alongside the record's chain-of-custody metadata (cryptographic identifiers, temporal/sourcing data, file context, and actor/interaction data, as itemized in Fig.~\ref{fig:arch1}, Step 2) and allows any single-chunk modification to be detected without re-hashing or re-transmitting the full payload -- an $O(\log n)$ verification cost via Merkle proof rather than $O(n)$.
+
+\textbf{Node 5 -- Automated Sandbox Triage (Fig.~\ref{fig:arch1}, Step 2).} A synchronous, three-filter screening pipeline executes prior to ledger commitment, shown in Step 2 alongside the Merkle construction: a zip-bomb check (rejecting compressed payloads with expansion ratio $>100\times$), a magic-byte check (flagging embedded Windows PE (\texttt{MZ}) or ELF headers inside files not declared as executables), and a YARA-based malware scan (Shannon entropy and rule matching) that can retroactively quarantine a file post-commit. Any synchronous-stage failure routes the file to quarantine storage with a database audit record and \emph{no ledger entry is written} -- quarantined material never enters the chain-of-custody. Payloads that clear all three filters are appended to the vectorization table shown at the base of Step 2, ready for downstream normalization.
+
+\textbf{Node 6 -- WORM Ledger Commit.} Only after passing Node 5 is an audit-log record created, containing the file's SHA-256 hash, the Merkle root, a \texttt{previous\_hash} pointer to the prior ledger entry (forming an append-only hash chain), the source IP, and the ingestion mode. The file is simultaneously copied into a dedicated WORM directory and its filesystem permissions are set to \texttt{0o444} (owner/group/other read-only), so the application process itself is subsequently incapable of overwriting or deleting the sealed artifact -- immutability is enforced at the operating-system permission layer, not merely by application-level access control.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\linewidth]{figures/architecture1.png}
+\caption{Technical Approach I: ingestion, cryptographic validation and threat remediation, semantic normalization, long-term persistence, secure storage tiering, TTL-based data flushing, and the rehydration governor that mediates safe evidence retrieval (Steps 1--7).}
+\label{fig:arch1}
+\end{figure}
+
+\subsection{Phases 2--3: Normalization and Split-Brain Storage Tiering}
+
+Fig.~\ref{fig:arch1}, Steps 3--7, details the downstream pipeline that committed records enter after Node 6. In \textbf{Step 3 (Normalization and Semantic Enrichment)}, Phase 2's Universal Translator combines a decoder loop with in-memory (RAM) buffering and regex-based de-obfuscation, applies Drain3 template-based log parsing, and performs NER tagging with a fallback-verification check before writing the source-file-hash-and-byte-offset-keyed record into the DuckDB ledger. \textbf{Step 4 (Finalization and Long-Term Persistence)} then applies chronograph timeline synchronization (aligning heterogeneous source timestamps to a common reference), routes the normalized record through a human-in-the-loop commit step where an analyst may edit or annotate the extracted content before acceptance, and finally computes the record's hash and commits it to the SQLite audit ledger -- the same hash-chained ledger construction described in Section~IV-A, now applied to the normalized (rather than raw) record.
+
+Phase 3 implements the ``Split-Brain'' storage gateway shown in \textbf{Step 5 (Secure Storage Tiering)}: a privacy gateway mediates access, a split-brain router directs each record to a DuckDB \emph{hot} store for low-latency analytical queries or a Parquet \emph{cold} store (local disk or S3, partitioned by lineage and date) for lower-cost long-term retention, and a background vectorization process maintains the record's feature/embedding representation asynchronously. \textbf{Step 6 (Data Flushing)} runs TTL-based lifecycle management and a vacuum-cleaner process that migrates aged hot records to cold storage and reclaims space. \textbf{Step 7 (Rehydration Governor)} mediates all reads back out of cold storage: a safety check rejects oversized retrieval requests with HTTP 429 rather than risking unbounded memory use, permitted requests are served as zero-copy queries where possible, and larger artifacts are streamed back via chunk-wise processing -- mirroring the chunked-integrity discipline used at ingestion time (Node 3) on the read path.
+
+Phase 4 (Magic Query) exposes a natural-language-to-SQL interface over the normalized-log store for ad hoc analyst querying, and Phase 5 (Operation Room) provides case management, evidence import (which re-applies the same hashing and chain-of-custody pattern used at initial ingestion), and the automated Report Studio detailed next.
+
+\subsection{Phases 4--5: Explainable Reporting and the RAG-Assisted Analyst Copilot}
+
+Fig.~\ref{fig:arch2} details the analyst-facing reporting workflow (Steps 8--11), which begins once an analyst clicks ``Start Case'' and evidence is extracted from the case vault. \textbf{Step 8 (Report Creation I)} runs a bank of parallel analysis modules over the extracted evidence -- timeline reconstruction, Isolation Forest-based anomaly detection, correlation and root-cause analysis (RCA), CRUD analysis, network and congestion analysis, exfiltration intelligence, depth-and-impact assessment, and ransomware-pattern detection -- each flagged finding is paired with a SHAP (SHapley Additive exPlanations) \cite{shap} attribution vector so that an analyst is shown \emph{which} features drove a given anomaly score rather than an opaque numeric flag alone, directly supporting the explainability requirement of SOC triage workflows.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\linewidth]{figures/architecture2.png}
+\caption{Technical Approach II: two-pass RAG-assisted report generation, evidence-fidelity validation and redaction, the underlying service topology (Next.js, FastAPI, Redis/Celery, DuckDB, Qdrant), and the data contracts and evidence schema that bind every report section to a traceable source (Steps 8--11).}
+\label{fig:arch2}
+\end{figure}
+
+The consolidated findings feed a two-pass, locally-hosted LLM report-generation pipeline: \emph{Pass 1} performs initial LLM generation of the draft report narrative, and \emph{Pass 2} runs a quality-critique pass over that draft, refining it rather than accepting single-shot generation output. Retrieval for both passes is served by a Qdrant vector store queried through the FastAPI backend, keeping semantic search local to the deployment. In \textbf{Step 9 (Report Creation II)}, the critiqued draft passes an Evidence Fidelity Validator that checks factual grounding against cited source evidence, then a BERT-based Redaction Transformer removes or masks PII prior to output, and the validated, redacted content is rendered to HTML and PDF via WeasyPrint. This validate-then-redact-then-render ordering ensures no unredacted evidence reaches the rendered artifact. The supporting service topology (Fig.~\ref{fig:arch2}, bottom-right) pairs a Next.js frontend with a FastAPI backend, with Redis-backed Celery workers handling asynchronous report jobs and DuckDB serving structured analytical queries alongside the Qdrant vector store.
+
+\textbf{Step 10 (Data Contracts and Secure Vaults)} formalizes every report request as a JSON API request routed through an auto-pilot request handler, which produces a Report Manifest, per-section Section Contracts, and Evidence Citations -- binding every generated report paragraph to a traceable evidentiary source rather than allowing free-form, unattributed LLM output. \textbf{Step 11 (Secure and Efficient Data Access)} persists this in a normalized schema -- \texttt{EventLog}, \texttt{ArtifactMetadata}, \texttt{EvidenceSource}, \texttt{EvidenceMetadata}, \texttt{RedactedArtifact}, and \texttt{FinalReportManifest} -- so that any rendered report remains traceable back to the specific evidence records, redaction decisions, and manifest version that produced it, closing the loop between the cryptographic chain-of-custody established at ingestion (Section~IV) and the analyst-facing report artifact.
+
+\section{Cryptographic and Forensic Integrity Analysis}
+
+This section formalizes the three integrity guarantees underpinning the platform's forensic-admissibility claims.
+
+\subsection{SHA-256 Hash-Chain Integrity}
+
+Every ledger record $L_i$ stores $h_i = \text{SHA-256}(\text{content}_i)$ and $p_i = h_{i-1}$ (with $p_0 = \texttt{NULL}$ for the genesis record), forming an append-only chain
+\begin{equation}
+    L_0 \xrightarrow{h_0} L_1 \xrightarrow{h_1} L_2 \xrightarrow{h_2} \cdots \xrightarrow{h_{n-2}} L_{n-1}.
+\end{equation}
+A verifier walks the chain confirming $p_i = h_{i-1}$ for all $i>0$; any retroactive edit to record $i$ changes $h_i$ and is therefore immediately detectable at record $i+1$'s stored $p_{i+1}$, without requiring a full-corpus diff. This full-chain verification is additionally executed automatically on every server startup, surfacing tampering as an operational warning rather than a silent failure.
+
+\subsection{Merkle Proof Verification}
+
+For a multi-chunk upload, a client or auditor holding chunk $c_k$ and its Merkle proof (the sibling hash at each tree layer) can verify membership in $O(\log n)$ hash operations against the stored root $R$ from Eq.~\eqref{eq:merkle}, without needing access to the other $n-1$ chunks. This supports partial, chunk-level tamper localization: an auditor can prove or disprove the integrity of a single chunk of an evidentiary file without re-transferring or re-hashing the entire artifact, which is materially more efficient than whole-file re-hashing for large multi-gigabyte forensic captures.
+
+\subsection{POSIX WORM Immutability}
+
+Sealed evidence files are written to a dedicated WORM directory and \texttt{chmod}'d to \texttt{0o444} (\texttt{S\_IRUSR\,|\,S\_IRGRP\,|\,S\_IROTH}), removing write permission for all principals including the owning application process. Consequently, any subsequent write attempt -- whether triggered by an application bug, a compromised dependency, or a malicious insider operating through the application's own service account -- raises a \texttt{PermissionError} at the filesystem layer rather than silently succeeding. Because this guarantee is enforced by the operating system rather than application logic, it survives even a full compromise of the application's business logic, provided the underlying OS/filesystem boundary is not also breached. Combined, the three mechanisms establish a defense-in-depth evidentiary guarantee: hash chaining detects retroactive record-level tampering, Merkle sealing detects chunk-level tampering within a record, and WORM permissions prevent the tampering write from succeeding in the first place.
+
+\section{Experimental Evaluation and Performance Analysis}
+
+\subsection{Evaluation Setup}
+
+We evaluate detection and ingestion performance over a corpus of 1,000 log records, measuring end-to-end vectorization latency (feature extraction), detection latency (Isolation Forest inference), sustained ingestion throughput, and standard classification accuracy metrics (Precision, Recall, F1) against labeled ground truth. Benchmarks were executed on an Apple M-series (ARM64) macOS testbed with 16 GB of unified RAM, running the FastAPI backend and detection pipeline locally without GPU acceleration; this baseline hardware context is provided so the reported throughput and latency figures can be interpreted relative to a consumer-grade development machine rather than a provisioned server.
+
+\subsection{Throughput and Latency}
+
+Table~\ref{tab:perf} summarizes the measured performance. The system sustains a throughput of 9{,}837.77 logs/sec, with a combined vectorization-plus-detection latency of 101.65 ms per evaluation batch, split as 9.47 ms for feature vectorization and 92.18 ms for Isolation Forest detection -- indicating that detection inference, not feature extraction, dominates the per-batch cost.
+
+\begin{table}[!t]
+\caption{Throughput and Latency Results (n = 1000 logs)}
+\label{tab:perf}
+\centering
+\begin{tabular}{lc}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Total logs evaluated & 1{,}000 \\
+Throughput & 9{,}837.77 logs/sec \\
+Vectorization latency & 9.47 ms \\
+Detection latency & 92.18 ms \\
+Combined latency & 101.65 ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Detection Accuracy}
+
+Table~\ref{tab:accuracy} reports Precision, Recall, and F1-score, each measured at 1.0000 on the evaluated corpus, indicating zero false positives and zero false negatives against the labeled evaluation set under the tested conditions. This result is discussed as a single-run finding, with corroboration on a held-out split identified as follow-up work in Section~V-E.
+
+\begin{table}[!t]
+\caption{Detection Accuracy Results}
+\label{tab:accuracy}
+\centering
+\begin{tabular}{lc}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Precision & 1.0000 \\
+Recall & 1.0000 \\
+F1-Score & 1.0000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fig.~\ref{fig:perf} visualizes the latency breakdown alongside the accuracy metrics and throughput.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/performance_stats.png}
+\caption{(a) Per-stage latency breakdown (vectorization vs.\ detection). (b) Detection accuracy (Precision/Recall/F1) with sustained throughput annotated.}
+\label{fig:perf}
+\end{figure}
+
+\subsection{Adversarial Security Test Suite}
+
+Beyond detection accuracy, forensic-platform correctness requires that the cryptographic and access-control guarantees of Section IV hold under adversarial conditions. We implemented and executed a 57-test adversarial suite (5.91 s total runtime) against an isolated in-memory test database, spanning eight guarantee classes, summarized in Table~\ref{tab:security}. All 57 tests pass (100\%), with zero failures and zero errors.
+
+\begin{table}[!t]
+\caption{Adversarial Security Test Suite Results (57/57 Passing)}
+\label{tab:security}
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{2.3cm}cp{3.5cm}@{}}
+\toprule
+\textbf{Class} & \textbf{Tests} & \textbf{Guarantee Focus} \\
+\midrule
+A -- JIT Gateway & 11 & IP binding, TTL, burn-on-use \\
+B -- WS Streaming & 9 & chunk hashing, ordering, size/frame limits \\
+C -- Merkle Tree & 10 & root computation, tamper detection, proofs \\
+D -- SHA-256 Integrity & 3 & full-file hash, collision resistance \\
+E -- Sandbox Security & 11 & zip-bomb, magic-byte, quarantine isolation \\
+F -- WORM Behavior & 3 & read-only permissions, write rejection \\
+G -- Hash-Chain Integrity & 5 & chain linkage, tamper detection \\
+H -- Concurrency \& Isolation & 5 & session/state/temp-dir isolation \\
+\midrule
+\textbf{Total} & \textbf{57} & \textbf{57/57 passing (100\%)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Notably, Class E (Sandbox Security) and Class F (WORM Behavior) directly validate the two guarantees argued in Section IV.C to be most critical against insider or privilege-escalation threats: quarantined files are confirmed to produce \emph{no} ledger entry (preventing malicious payloads from ever entering the chain-of-custody), and sealed WORM files are confirmed to raise a \texttt{PermissionError} on any write attempt post-seal.
+
+\subsection{Scope and Threats to Validity}
+
+The results in Sections V-B through V-D reflect a single benchmark run over a 1,000-record log corpus and should be read as an initial validation of the pipeline's functional correctness and performance envelope rather than a claim of generalized real-world accuracy across arbitrary log sources, adversarial LotL campaigns, or production-scale concurrent load. In particular, the 1.0000 Precision/Recall/F1 result was obtained against the labeled evaluation set used for this run; we did not additionally cross-validate against an independently sourced or held-out split within the scope of this paper, and we identify this as the most important item for follow-up empirical validation (Section VI). Full dataset composition and class-balance ratio are maintained alongside the benchmark script in the project's \texttt{benchmarks/} directory rather than reproduced in full here; baseline hardware is reported in Section V-A. The adversarial security suite (Section V-D), by contrast, is a deterministic, environment-independent correctness check -- it exercises the ingestion pipeline's cryptographic and access-control logic directly against an isolated in-memory database rather than depending on any particular log corpus, so its 57/57 result is not subject to the same single-run caveat.
+
+\section{Conclusion and Future Work}
+
+We presented CEFLIP, a forensic triage platform that treats cryptographic chain-of-custody as an ingestion-time architectural property rather than a downstream storage-configuration concern, via a six-node secure-ingestion pipeline combining JIT session authentication, per-chunk hash verification, Merkle sealing, automated sandbox triage, and POSIX WORM commitment. Layered atop this evidentiary foundation, a Split-Brain DuckDB/Parquet analytical store, an explainable Isolation-Forest/SHAP detection pipeline, and a zero-trust local RAG analyst copilot together address the detection-weakness half of the LotL triage problem without compromising the evidentiary-weakness half. Empirically, the platform sustains 9{,}837.77 logs/sec throughput with 101.65 ms combined vectorization-and-detection latency, achieves perfect precision/recall/F1 on the evaluated corpus, and passes 57/57 adversarial security tests spanning eight distinct integrity-guarantee classes.
+
+Future work includes: (i) evaluating detection accuracy on a larger, class-imbalanced, and adversarially-crafted LotL dataset to stress-test the zero-false-positive result reported here, per the scope discussion in Section~V-E; (ii) extending Merkle-proof verification to a client-facing audit API so external auditors (e.g., legal counsel, regulators) can independently verify evidence integrity without backend access; (iii) formal throughput evaluation under concurrent multi-tenant ingestion load rather than single-stream batch evaluation; and (iv) migrating the noted non-critical deprecation warnings (\texttt{datetime.utcnow()}, FastAPI \texttt{on\_event} lifecycle hooks) ahead of upstream removal.
+
+\begin{thebibliography}{00}
+\bibitem{lotl2021} MITRE Corporation, ``MITRE ATT\&CK: Enterprise Matrix,'' 2021. [Online]. Available: https://attack.mitre.org/
+\bibitem{siem_survey} S. Bhatt, P. K. Manadhata, and L. Zomlot, ``The operational role of security information and event management systems,'' \emph{IEEE Security \& Privacy}, vol. 12, no. 5, pp. 35--41, 2014.
+\bibitem{deeplog} M. Du, F. Li, G. Zheng, and V. Srikumar, ``DeepLog: Anomaly detection and diagnosis from system logs through deep learning,'' in \emph{Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)}, 2017, pp. 1285--1298.
+\bibitem{loganomaly} W. Meng et al., ``LogAnomaly: Unsupervised detection of sequential and quantitative anomalies in unstructured logs,'' in \emph{Proc. IJCAI}, 2019, pp. 4739--4745.
+\bibitem{isolation_forest} F. T. Liu, K. M. Ting, and Z.-H. Zhou, ``Isolation forest,'' in \emph{Proc. IEEE Int. Conf. Data Mining (ICDM)}, 2008, pp. 413--422.
+\bibitem{drain} P. He, J. Zhu, Z. Zheng, and M. R. Lyu, ``Drain: An online log parsing approach with fixed depth tree,'' in \emph{Proc. IEEE Int. Conf. Web Services (ICWS)}, 2017, pp. 33--40.
+\bibitem{forensic_readiness} R. Rowlingson, ``A ten step process for forensic readiness,'' \emph{International Journal of Digital Evidence}, vol. 2, no. 3, pp. 1--28, 2004.
+\bibitem{blockchain_forensics} A. A. Khan \emph{et al.}, ``MF-Ledger: Blockchain Hyperledger Sawtooth-enabled novel and secure multimedia chain of custody forensic investigation architecture,'' \emph{IEEE Access}, vol. 9, pp. 103637--103650, 2021.
+\bibitem{shap} S. M. Lundberg and S.-I. Lee, ``A unified approach to interpreting model predictions,'' in \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2017, pp. 4765--4774.
+\bibitem{merkle} R. C. Merkle, ``A digital signature based on a conventional encryption function,'' in \emph{Proc. CRYPTO}, 1987, pp. 369--378.
+\end{thebibliography}
+
+\end{document}

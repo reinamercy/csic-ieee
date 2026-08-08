@@ -1,0 +1,7 @@
+.venv/
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.synctex.gz
